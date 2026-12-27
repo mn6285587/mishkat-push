@@ -141,7 +141,7 @@ def supa_get(path):
 
 
 def fetch_subs():
-    return supa_get("/rest/v1/push_subs?select=id,endpoint,p256dh,auth,tz,lat,lng,method,label")
+    return supa_get("/rest/v1/push_subs?select=id,endpoint,p256dh,auth,tz,lat,lng,method,label,wird_at")
 
 
 def claim(sub_id, day, prayer):
@@ -252,6 +252,38 @@ def due_for(sub, now_utc):
     return out
 
 
+def wird_time(sub):
+    """وقت التذكير اليومي (HH:MM) أو None."""
+    w = (sub.get("wird_at") or "").strip()
+    if not w:
+        return None
+    try:
+        parts = w.split(":")
+        hh, mm = int(parts[0]), int(parts[1])
+    except Exception:
+        return None
+    if not (0 <= hh < 24 and 0 <= mm < 60):
+        return None
+    return hh, mm
+
+
+def wird_due(sub, now_utc):
+    wt = wird_time(sub)
+    if not wt:
+        return None
+    try:
+        tz = ZoneInfo(sub.get("tz") or DEFAULT_TZ)
+    except Exception:
+        tz = ZoneInfo(DEFAULT_TZ)
+    local_today = now_utc.astimezone(tz).date()
+    for offset in (0, -1):
+        day = local_today + dt.timedelta(days=offset)
+        at = dt.datetime.combine(day, dt.time(wt[0], wt[1]), tzinfo=tz)
+        if at <= now_utc < at + dt.timedelta(minutes=LATE_WINDOW):
+            return day, at
+    return None
+
+
 def sync_schedule(subs, now_utc):
     """يكتب مواقيت الأيام القادمة في قاعدة البيانات حتى يستخدمها المُشغِّل الدقيق (pg_cron)."""
     rows = []
@@ -280,6 +312,16 @@ def sync_schedule(subs, now_utc):
                     "prayer": key,
                     "at": at.isoformat(),
                     "dispatch_at": (at - dt.timedelta(minutes=EARLY_MIN)).isoformat(),
+                })
+            wt = wird_time(sub)
+            if wt:
+                wat = dt.datetime.combine(day, dt.time(wt[0], wt[1]), tzinfo=tz)
+                rows.append({
+                    "sub_id": sub["id"],
+                    "day": day.isoformat(),
+                    "prayer": "wird",
+                    "at": wat.isoformat(),
+                    "dispatch_at": wat.isoformat(),
                 })
     if not rows:
         return 0
@@ -353,6 +395,16 @@ def main():
                 print("sent", sub["id"], key, target.isoformat(), title)
             else:
                 unclaim(sub["id"], day, key)
+        wd = wird_due(sub, now_utc)
+        if wd and claim(sub["id"], wd[0], "wird"):
+            wtitle = "وردك اليومي"
+            wbody = "افتح مشكاة — ورد النهاردة مستنيك: آية وذكر وصفحة قرآن."
+            wok = push(sub, key_path, wtitle, wbody, "mishkat-wird-%s" % wd[0].isoformat())
+            if wok:
+                sent += 1
+                print("sent wird", sub["id"], wd[1].isoformat())
+            else:
+                unclaim(sub["id"], wd[0], "wird")
     print("sent:", sent)
     return 0
 
