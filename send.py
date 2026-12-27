@@ -252,6 +252,48 @@ def due_for(sub, now_utc):
     return out
 
 
+def sync_schedule(subs, now_utc):
+    """يكتب مواقيت الأيام القادمة في قاعدة البيانات حتى يستخدمها المُشغِّل الدقيق (pg_cron)."""
+    rows = []
+    for sub in subs:
+        try:
+            tz = ZoneInfo(sub.get("tz") or DEFAULT_TZ)
+        except Exception:
+            tz = ZoneInfo(DEFAULT_TZ)
+        lat = float(sub.get("lat") or 30.0444)
+        lng = float(sub.get("lng") or 31.2357)
+        method = sub.get("method") or "egypt"
+        local_today = now_utc.astimezone(tz).date()
+        for offset in (0, 1, 2):
+            day = local_today + dt.timedelta(days=offset)
+            hours = compute_day(day, lat, lng, method, tz_hours_for(day, tz))
+            for key, _name in PRAYERS:
+                h = hours.get(key)
+                if h is None:
+                    continue
+                at = dt.datetime.combine(day, dt.time(0, 0), tzinfo=tz) + dt.timedelta(hours=h)
+                if key == "isha" and h < 12:
+                    at += dt.timedelta(days=1)
+                rows.append({
+                    "sub_id": sub["id"],
+                    "day": day.isoformat(),
+                    "prayer": key,
+                    "at": at.isoformat(),
+                    "dispatch_at": (at - dt.timedelta(minutes=EARLY_MIN)).isoformat(),
+                })
+    if not rows:
+        return 0
+    r = requests.post(
+        SUPA + "/rest/v1/prayer_times",
+        headers=dict(HEADERS, Prefer="resolution=merge-duplicates,return=minimal"),
+        json=rows,
+        timeout=30,
+    )
+    if r.status_code >= 300:
+        print("schedule sync failed", r.status_code, r.text[:200])
+    return len(rows)
+
+
 def text_for(name, target, now_utc, label):
     mins = (target - now_utc).total_seconds() / 60.0
     if mins <= 0.5:
@@ -296,6 +338,7 @@ def main():
         return 0
 
     subs_by_id = {s["id"]: s for s in subs}
+    print("schedule rows synced:", sync_schedule(subs, now_utc))
     process_requests(subs_by_id, key_path)
 
     sent = 0
