@@ -246,7 +246,8 @@ def due_for(sub, now_utc):
             target = dt.datetime.combine(day, dt.time(0, 0), tzinfo=tz) + dt.timedelta(hours=h)
             if key == "isha" and h < 12:  # بعد منتصف الليل
                 target += dt.timedelta(days=1)
-            start = target - dt.timedelta(minutes=EARLY_MIN)
+            # نسمح بتقديم دقيقة ونصف حتى لا تفوت الصلاة لو جاء التشغيل في أول الدقيقة
+            start = target - dt.timedelta(minutes=EARLY_MIN) - dt.timedelta(seconds=90)
             if start <= now_utc < start + dt.timedelta(minutes=LATE_WINDOW):
                 out.append((day, key, name, target))
     return out
@@ -343,7 +344,9 @@ def text_for(name, target, now_utc, label):
     elif mins <= 3:
         title = "%s بعد دقيقتين" % name
     else:
-        title = "%s بعد %d دقيقة" % (name, int(round(mins)))
+        n = int(round(mins))
+        word = "دقيقة" if n == 1 else ("دقيقتين" if n == 2 else ("دقائق" if n <= 10 else "دقيقة"))
+        title = "%s بعد %d %s" % (name, n, word)
     body = "موعد صلاة %s %s" % (name, target.strftime("%H:%M"))
     if label:
         body += " — " + label
